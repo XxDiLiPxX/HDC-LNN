@@ -58,17 +58,8 @@ All evaluated models stay below 3.5 million parameters, well within the 1-billio
 
 ## Architecture
 
-```mermaid
-flowchart TD
-    Raw[Network Telemetry Stream] --> Loader[Entity-Disjoint Data Ingestion]
-    Loader --> HDC[HDC RecordEncoder D=10,000<br/>Codebooks and Item Memory]
-    HDC --> LNN[Closed-Form Continuous-Time CfC Cell<br/>Adaptive Time Decay]
-    LNN --> Rep[Fused Representation<br/>h_t in R^64, z_t in R^128]
-    Rep --> Scorer[Ledoit-Wolf Shrinkage<br/>Mahalanobis Distance Scoring]
-    Scorer --> Decision{F1-Calibrated Boundary}
-    Decision -->|Normal| Baseline[Update Tracking Trajectory]
-    Decision -->|Anomaly| SOAR[SIEM CEF Alert Dispatcher and GUI Stream]
-```
+<img width="697" height="393" alt="Image_Architecture_HDC-LNN" src="https://github.com/user-attachments/assets/1d58dc9f-1be7-43a5-a042-ce9662e237ea" />
+
 
 ### Module breakdown:
 - `hdlnn/hdc/`: Codebooks, item memory, and alternative encoders (SAX, RFF).
