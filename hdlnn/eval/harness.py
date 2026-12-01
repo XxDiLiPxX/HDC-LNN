@@ -154,13 +154,21 @@ def run_experiment(
     else:
         raise ValueError("source_file is required for the current local dataset pipeline.")
     
+    # Determine split mode (entity-disjoint default; temporal = train-past/test-future per entity).
+    split_mode = config.get("split_mode") or "entity"
+
     # 2. Inject threat scenarios
-    if inject_attacks:
+    if inject_attacks and split_mode == "entity":
         flows = inject_threat_scenarios(
             flows, 
             seed=config.seed,
             categorical_cols=config.categorical_columns,
             numerical_cols=config.numerical_columns
+        )
+    elif inject_attacks and split_mode == "temporal":
+        logger.info(
+            "split_mode='temporal': skipping synthetic threat injection "
+            "(fabricated 10.0.0.901/902 entities do not apply to real-IP experiments)."
         )
 
     # 3. Split dataset
@@ -169,11 +177,13 @@ def run_experiment(
         train_ratio=config.get("train_ratio", 0.70),
         val_ratio=config.get("val_ratio", 0.15),
         test_ratio=config.get("test_ratio", 0.15),
-        seed=config.seed
+        seed=config.seed,
+        split_mode=split_mode,
+        stratify_attack_entities=bool(config.get("stratify_attack_entities", False)),
     )
 
     # 4. Verify quality & Audit Leakage
-    quality_passed = verify_split_quality(train_flows, val_flows, test_flows)
+    quality_passed = verify_split_quality(train_flows, val_flows, test_flows, split_mode=split_mode)
     if not quality_passed:
         raise ValueError("Data pipeline split quality verification failed.")
         
@@ -181,7 +191,8 @@ def run_experiment(
     audit_pipeline_leakage(
         train_flows, val_flows, test_flows,
         categorical_cols=config.categorical_columns,
-        numerical_cols=config.numerical_columns
+        numerical_cols=config.numerical_columns,
+        split_mode=split_mode,
     )
 
     D = config.hdc.get("dimension", 10000)

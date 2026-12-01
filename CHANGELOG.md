@@ -4,6 +4,16 @@ This document tracks the chronological record of model iterations, architectural
 
 ---
 
+## Wave 4 — Real-Timestamp Temporal Splitting (Nov 2026)
+
+- Added loader support and a `split_mode` option; real-timestamp train-past/test-future splitting is validated only for UNSW-NB15 raw49 (`stime`/`srcip`). Other dataset configs retain entity mode by default.
+- **Multi-seed re-validation (5 seeds):** On the 29,161-row raw49 sample, temporal mode produced F1 0.3905 ± 0.0473 and AUROC 0.7309 ± 0.0598; stratified entity mode produced F1 0.5290 ± 0.1694 and AUROC 0.7146 ± 0.1261. Temporal mode was more consistent but showed no statistically reliable F1/AUROC advantage. The earlier single-seed comparison suggesting temporal superiority was not representative.
+- **Dataset-size limitation:** raw49 has only 43 entities, of which 4 contain attacks. Stratified entity mode places one attack-bearing entity in each validation and test split, so single-run comparisons are highly sensitive to split composition. Further hyperparameter tuning cannot solve this; a meaningful split-mode comparison needs more attack-bearing entities.
+- The raw49 default model config is now 15 epochs and learning rate 0.0005 (sequence length 16, `f1_max`). This was chosen because it improved seed-42 temporal-sample F1 from 0.384 to 0.443 versus the original 3-epoch baseline, not because temporal mode was shown to outperform entity mode.
+- The full 2.54M-row corpus did not complete training on the available hardware or produce metrics.
+
+---
+
 ## Chronological Development Log
 
 | Release / Iteration | Date | Architectural Configuration | Macro F1 | Macro Precision | Macro Recall | Macro AUROC | Macro FPR@95% | Latency | Throughput | Operational Status |

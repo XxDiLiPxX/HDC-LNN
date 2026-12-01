@@ -1,9 +1,12 @@
 """Validation-only fixed-threshold calibration for higher-is-anomalous scores."""
+import logging
 from typing import Dict, Tuple
 
 import numpy as np
 
 from hdlnn.eval.metrics import calculate_fpr_at_95_tpr
+
+logger = logging.getLogger(__name__)
 
 
 def _metrics(labels: np.ndarray, scores: np.ndarray, threshold: float) -> Dict[str, float]:
@@ -25,16 +28,55 @@ def calibrate_threshold(labels: np.ndarray, scores: np.ndarray, method: str = "f
         raise ValueError("threshold calibration requires validation normal and anomaly labels")
     points = [_metrics(labels, scores, t) for t in np.unique(scores)[::-1]]
     method = method.lower()
+    constraint_met = None
     if method == "f1_max":
         selected = max(points, key=lambda p: (p["f1"], p["precision"], p["recall"], -p["fpr"]))
     elif method == "precision_priority":
-        selected = max([p for p in points if p["precision"] >= min_precision] or points,
-                       key=lambda p: (p["recall"], p["precision"], -p["fpr"]))
+        eligible = [p for p in points if p["precision"] >= min_precision]
+        constraint_met = bool(eligible)
+        if eligible:
+            selected = max(eligible, key=lambda p: (p["recall"], p["precision"], -p["fpr"]))
+        else:
+            selected = min(
+                points,
+                key=lambda p: (
+                    abs(p["precision"] - min_precision),
+                    -p["recall"],
+                    -p["precision"],
+                    p["fpr"],
+                ),
+            )
+            logger.warning(
+                "precision_priority could not meet min_precision=%.4f; "
+                "closest achievable precision=%.4f at threshold=%.6f",
+                min_precision,
+                selected["precision"],
+                selected["threshold"],
+            )
     elif method == "recall_priority":
         selected = max(points, key=lambda p: (p["recall"], p["precision"], -p["fpr"]))
     elif method in {"security_constrained", "tpr_95"}:
-        selected = min([p for p in points if p["recall"] >= target_tpr] or points,
-                       key=lambda p: (p["fpr"], -p["precision"], -p["recall"]))
+        eligible = [p for p in points if p["recall"] >= target_tpr]
+        constraint_met = bool(eligible)
+        if eligible:
+            selected = min(eligible, key=lambda p: (p["fpr"], -p["precision"], -p["recall"]))
+        else:
+            selected = min(
+                points,
+                key=lambda p: (
+                    abs(p["recall"] - target_tpr),
+                    p["fpr"],
+                    -p["precision"],
+                ),
+            )
+            logger.warning(
+                "%s could not meet target_tpr=%.4f; "
+                "closest achievable recall=%.4f at threshold=%.6f",
+                method,
+                target_tpr,
+                selected["recall"],
+                selected["threshold"],
+            )
     elif method == "normal_percentile":
         target_fpr = config.divergence.get("target_fpr", 0.05) if 'config' in globals() else 0.05
         normal_scores = scores[labels == 0]
@@ -42,6 +84,13 @@ def calibrate_threshold(labels: np.ndarray, scores: np.ndarray, method: str = "f
         selected = _metrics(labels, scores, threshold)
     else:
         raise ValueError(f"Unsupported calibration method: {method}")
-    return float(selected["threshold"]), {"method": method, "target_tpr": target_tpr,
-        "min_precision": min_precision, "selected": selected,
-        "validation_fpr_at_95_tpr": calculate_fpr_at_95_tpr(labels, scores, target_tpr)}
+    summary = {
+        "method": method,
+        "target_tpr": target_tpr,
+        "min_precision": min_precision,
+        "selected": selected,
+        "validation_fpr_at_95_tpr": calculate_fpr_at_95_tpr(labels, scores, target_tpr),
+    }
+    if constraint_met is not None:
+        summary["constraint_met"] = constraint_met
+    return float(selected["threshold"]), summary

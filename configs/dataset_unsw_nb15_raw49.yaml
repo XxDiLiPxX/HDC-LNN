@@ -1,6 +1,7 @@
 dataset_name: "unsw_nb15_raw49"
 cache_dir: "datasets"
 entity_id_modulo: 254
+split_mode: "temporal"
 label_column: "label"
 sublabel_column: "attack_cat"
 entity_id_column: "srcip"
@@ -104,8 +105,8 @@ numerical_columns:
 model:
   hidden_dim: 64
   sequence_length: 16
-  epochs: 3
-  lr: 0.001
+  epochs: 15
+  lr: 0.0005
   batch_size: 64
 
 divergence:

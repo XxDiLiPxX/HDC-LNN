@@ -31,6 +31,16 @@ def load_config(base_path: Path, override_path: Optional[Path] = None) -> Config
             overrides = yaml.safe_load(f) or {}
         _deep_update(config_data, overrides)
 
+        # Dataset YAMLs declare `dataset_name` at the top level while base.yaml
+        # keeps it under `data`. Mirror it so config.data.dataset_name always
+        # identifies the dataset actually passed via --config-dataset.
+        if "dataset_name" in overrides:
+            data_block = config_data.get("data")
+            if not isinstance(data_block, dict):
+                data_block = {}
+                config_data["data"] = data_block
+            data_block["dataset_name"] = overrides["dataset_name"]
+
     return Config(config_data)
 
 def _deep_update(base: Dict[str, Any], overrides: Dict[str, Any]) -> None:

@@ -1,5 +1,6 @@
 import csv
 import logging
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -35,6 +36,62 @@ def _normalize_label(value: Any) -> int:
     except ValueError:
         # Non-numeric attack category names like 'exploits', 'dos', 'fuzzers', 'neptune', 'smurf', etc.
         return 1
+
+
+_TIMESTAMP_PRIORITY = ("stime", "ts", "timestamp", "ltime")
+
+
+def _parse_timestamp(value: Any) -> Optional[float]:
+    """Parses an epoch (seconds/ms/us) or ISO-8601 timestamp into epoch seconds."""
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text or text.lower() in {"-", "nan", "null", "none"}:
+        return None
+    try:
+        number = float(text)
+    except ValueError:
+        try:
+            return datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            return None
+    if number > 1e14:
+        return number / 1e6  # microseconds
+    if number > 1e11:
+        return number / 1e3  # milliseconds
+    return number
+
+
+def _resolve_timestamp_column(fieldnames: Any, schema_columns: Optional[List[str]]) -> Optional[str]:
+    """Returns the declared timestamp column present in the CSV, if any.
+
+    The dataset config's schema is authoritative: a column is only treated as a
+    timestamp when the config declares it and the CSV actually carries it.
+    """
+    if not fieldnames:
+        return None
+    lower_to_name = {str(name).strip().lower(): str(name).strip() for name in fieldnames}
+    declared = [str(col).strip().lower() for col in (schema_columns or [])]
+    for candidate in _TIMESTAMP_PRIORITY:
+        if declared and candidate not in declared:
+            continue
+        if candidate in lower_to_name:
+            return lower_to_name[candidate]
+    return None
+
+
+def _assign_real_deltas(flows: List[CanonicalFlow]) -> None:
+    """Sets dt per entity from consecutive real timestamps, in chronological order."""
+    by_entity: Dict[str, List[CanonicalFlow]] = {}
+    for flow in flows:
+        if flow.time_source == "real":
+            by_entity.setdefault(flow.entity_id, []).append(flow)
+    for entity_flows in by_entity.values():
+        entity_flows.sort(key=lambda flow: flow.timestamp)
+        previous: Optional[float] = None
+        for flow in entity_flows:
+            flow.dt = 0.0 if previous is None else max(flow.timestamp - previous, 0.0)
+            previous = flow.timestamp
 
 
 def _load_csv_as_flows(
@@ -85,8 +142,12 @@ def _load_csv_as_flows(
             if not header_row:
                 return flows
             reader = (dict(zip(header_row, r)) for r in raw_gen)
+            fieldnames = header_row
         else:
             reader = csv.DictReader(f, fieldnames=schema_columns) if not has_header and schema_columns else csv.DictReader(f)
+            fieldnames = schema_columns if (not has_header and schema_columns) else reader.fieldnames
+
+        timestamp_column = _resolve_timestamp_column(fieldnames, schema_columns)
         for row_idx, row in enumerate(reader):
             if not row:
                 continue
@@ -97,8 +158,17 @@ def _load_csv_as_flows(
             if not entity_id or entity_id == "-" or entity_id.lower() == "nan":
                 entity_id = f"10.0.0.{(row_idx % entity_id_modulo) + 1}"
 
-            dur = _to_float(row.get("dur", row.get("duration", 0.0)))
-            global_time += max(dur, 0.001)
+            parsed_time = _parse_timestamp(row.get(timestamp_column)) if timestamp_column else None
+            if parsed_time is None:
+                # No declared/available timestamp column: fall back to the
+                # cumulative-duration clock, which is explicitly synthetic.
+                dur = _to_float(row.get("dur", row.get("duration", 0.0)))
+                global_time += max(dur, 0.001)
+                event_time = global_time
+                row_time_source = "synthetic"
+            else:
+                event_time = parsed_time
+                row_time_source = "real"
 
             categorical_fields = {col: str(row.get(col, "-")) for col in categorical_columns}
             numerical_fields = {col: _to_float(row.get(col, 0.0)) for col in numerical_columns}
@@ -114,19 +184,30 @@ def _load_csv_as_flows(
             flows.append(
                 CanonicalFlow(
                     entity_id=entity_id,
-                    timestamp=global_time,
+                    timestamp=event_time,
                     dt=0.0,
                     categorical_fields=categorical_fields,
                     numerical_fields=numerical_fields,
                     label=label,
                     split="",
+                    time_source=row_time_source,
                 )
             )
 
             if limit and len(flows) >= limit:
                 break
 
-    logger.info("Loaded %s rows from %s (stride=%s)", len(flows), csv_path, stride)
+    if timestamp_column:
+        _assign_real_deltas(flows)
+
+    logger.info(
+        "Loaded %s rows from %s (stride=%s, time_source=%s%s)",
+        len(flows),
+        csv_path,
+        stride,
+        "real" if timestamp_column else "synthetic",
+        f", timestamp_column={timestamp_column}" if timestamp_column else "",
+    )
     return flows
 
 
@@ -138,7 +219,11 @@ def load_dataset_flows(config: Any, data_dir: Path, source_file: str, limit: Opt
     if not csv_path.exists():
         raise FileNotFoundError(f"Source CSV not found: {csv_path}")
 
-    entity_id_column = config.data.get("entity_id_column")
+    # Dataset YAMLs declare these at the top level; base.yaml keeps only
+    # dataset_name/cache_dir/split_version under `data`. Prefer the top level
+    # and fall back to `data` so both layouts resolve.
+    entity_id_column = config.get("entity_id_column", config.data.get("entity_id_column"))
+    entity_id_modulo = config.get("entity_id_modulo", config.data.get("entity_id_modulo", 254))
     return _load_csv_as_flows(
         csv_path=csv_path,
         categorical_columns=list(config.categorical_columns),
@@ -147,7 +232,7 @@ def load_dataset_flows(config: Any, data_dir: Path, source_file: str, limit: Opt
         entity_id_column=entity_id_column,
         sublabel_column=config.get("sublabel_column", None),
         limit=limit,
-        entity_id_modulo=config.data.get("entity_id_modulo", 254),
+        entity_id_modulo=entity_id_modulo,
         stride=stride,
         schema_columns=list(config.get("columns", [])),
     )

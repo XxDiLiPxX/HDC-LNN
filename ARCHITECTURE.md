@@ -38,7 +38,7 @@
 
 ## 1. Executive Summary
 
-Modern SIEM and EDR platforms struggle to detect slow, stealthy attacks hidden in massive, high-cardinality log streams. HYDRA-LNN addresses this by pairing two complementary techniques: **Hyperdimensional Computing (HDC)**, a fixed-memory symbolic encoder that represents any log event as a vector regardless of how many unique categorical values exist, and a **Liquid / continuous-time neural core (LTC / CfC)**, which reasons over irregular time gaps natively instead of forcing data into fixed windows.
+Modern SIEM and EDR platforms struggle to detect slow, stealthy attacks hidden in massive, high-cardinality log streams. HYDRA-LNN pairs **Hyperdimensional Computing (HDC)** with a **Liquid / continuous-time neural core (LTC / CfC)**. The CfC architecture can consume per-event time deltas, but whether those deltas are backed by recorded event timestamps is dataset- and configuration-dependent; end-to-end real-timestamp temporal splitting has currently been validated only for the UNSW-NB15 raw49 configuration.
 
 This document unifies two prior proposals into one design. The original HYDRA-LNN proposal made a strong product case — sub-millisecond inference, cache-resident vectors, SIEM/SOAR integration — but stated its performance comparisons as fact without a benchmark methodology behind them. The companion HDC-LNN research specification defined that methodology in detail — entity-disjoint data splits, leakage-proof item memory, a purity-controlled anomaly reference manifold, named baselines — but stopped short of a production deployment path.
 
@@ -71,7 +71,7 @@ Real attacks — micro-exfiltration, slow beaconing, low-and-slow lateral moveme
 
 ### 2.3 The Core Insight
 
-The system needs to (a) handle unbounded categorical variety in constant memory, and (b) reason natively over irregular, continuous time rather than discrete steps — **and** it needs an evaluation discipline rigorous enough that its accuracy claims survive contact with a review board. The first two requirements motivate the HDC + LNN pairing; the third motivates everything in Sections 5–7.
+The system needs to (a) handle unbounded categorical variety in constant memory, and (b) model event intervals — **and** it needs an evaluation discipline rigorous enough that its accuracy claims survive contact with a review board. The HDC + LNN pairing provides the architecture; real-timestamp temporal evaluation currently applies only to the raw49 data path described in Section 4.2.
 
 ---
 
@@ -122,9 +122,15 @@ Vector dimensionality: research default **D=10,000** (torchhd standard, HDC-LNN)
 
 ### 4.2 Temporal Layer — Liquid / Continuous-Time Core
 
-Rather than updating state at fixed time steps, the system models hidden state as a continuous function of time via a Liquid Time-Constant (LTC) / Closed-form Continuous-time (CfC) cell, implemented on top of the published `ncps` library (HDC-LNN) rather than a bespoke ODE solver. The closed-form update HYDRA-LNN specified in its appendix (Section 9) is mathematically consistent with CfC and is retained as the documented derivation — `ncps` is simply the audited, testable implementation of it.
+The model uses a Liquid Time-Constant (LTC) / Closed-form Continuous-time (CfC) cell from the published `ncps` library. Its hidden-state update accepts an inter-event delta, but the existence of this continuous-time cell does not mean every dataset pipeline supplies real event times.
 
-The system's internal state naturally decays during quiet periods and updates rapidly during bursts of activity, without artificial time-windowing or padding. When a new event arrives after a gap of Δt — milliseconds or hours — the model computes the new state directly via closed-form integration, with no iterative replay of the gap required. This is what lets the system connect a DNS query from thirty minutes ago to one happening right now, without a sliding window ever holding both events simultaneously.
+**Verified real-timestamp path:** `configs/dataset_unsw_nb15_raw49.yaml` declares `stime` and `srcip`; the loader parses the recorded start time, and `split_mode: temporal` sorts each source entity's flows and allocates its earliest 70% to training, next 15% to validation, and latest 15% to testing. This is a timestamp-ordered evaluation split over historical data, not forecasting of future traffic values.
+
+Other named dataset configs (`unsw_nb15`, `kdd`, `ton_iot`, `iot23`, and `unsw_botnet`) retain the default entity-disjoint split and do not have validated temporal-mode results. The UNSW-NB15 and KDD schemas do not declare a loader-recognized event-time column. ToN-IoT and IoT-23 declare `ts`, and UNSW Botnet declares `stime`; these fields have not yet been verified end-to-end for temporal splitting. When the loader has no recognized timestamp, its time values are synthetic.
+
+**Split-mode comparison and dataset limitation:** raw49 contains 43 real entities, only 4 with attack flows. On the 29,161-row sample across five seeds, temporal mode achieved test F1 **0.3905 ± 0.0473** and AUROC **0.7309 ± 0.0598**; stratified entity mode achieved F1 **0.5290 ± 0.1694** and AUROC **0.7146 ± 0.1261**. Temporal results were more consistent, but they do not establish a statistically reliable F1 or AUROC advantage over entity mode. The earlier single-seed comparison that appeared to favor temporal mode was not representative. Stratified entity splits place only one attack-bearing entity in each validation and test split, making results sensitive to which of the four entities is selected. Further hyperparameter tuning cannot remedy this sample-size limitation; a statistically meaningful split-mode comparison requires a dataset with more attack-bearing entities. The full 2.54-million-row corpus was loaded and encoded on the available machine, but training did not finish or produce metrics after encoding.
+
+The current raw49 model defaults in `configs/dataset_unsw_nb15_raw49.yaml` are 15 epochs, learning rate 0.0005, sequence length 16, and `f1_max` calibration. This configuration improved seed-42 temporal-sample F1 from 0.384 with the original 3-epoch setup to 0.443; it was selected for that within-configuration improvement, not because temporal mode proved superior to entity mode.
 
 > **⚠ Execution consistency requirement**
 > The LNN Core has a batch mode (training) and a streaming step mode (inference), and the two **must agree numerically**. This HDC-LNN requirement directly protects HYDRA-LNN's production latency claims: if streaming inference silently diverged from the model that was actually evaluated, the accuracy numbers in Section 7 would not describe the system running in production.
@@ -154,7 +160,7 @@ This entire section is adopted from HDC-LNN; the original HYDRA-LNN proposal did
 |---|---|
 | **Item Memory leakage prevention** | HDC base hypervectors are fit on the TRAIN split only. Any categorical value seen for the first time at val/test time maps to a reserved OOV vector rather than being added on the fly. |
 | **Manifold purity** | The Reference Manifold used for drift scoring is fit only on the normal-traffic slice of the VALIDATION split — never on test data or attack traffic. Fitting it on anything else would let the detector "see" what it is supposed to be catching. |
-| **Strict, entity-disjoint splitting** | All flows for one source IP stay inside a single split. Splits are fixed, versioned, and never silently regenerated. |
+| **Entity-disjoint splitting (default)** | In `split_mode: entity`, all flows for one entity stay in one split. The raw49 temporal mode is an explicit exception: entities appear in all three splits, with timestamp order checked train → validation → test. |
 
 > **✗ Why this section gates Section 7**
 > HYDRA-LNN's original performance table implied a trained, evaluated system without ever describing a split, a held-out set, or an OOV policy. Any benchmark produced in Phase 3 (Section 10) that cannot show these three rules were followed does not get promoted into an executive-facing claim.

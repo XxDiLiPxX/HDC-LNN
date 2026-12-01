@@ -131,7 +131,14 @@ def run_streaming_sidecar_demo(config: Any, limit: Optional[int] = None) -> None
     
     # Load flows
     flows = load_raw_unsw_nb15(config, data_dir, limit=limit)
-    flows = inject_threat_scenarios(flows, seed=config.seed)
+    split_mode = config.get("split_mode") or "entity"
+    if split_mode == "entity":
+        flows = inject_threat_scenarios(flows, seed=config.seed)
+    else:
+        logger.info(
+            "split_mode='temporal': skipping synthetic threat injection "
+            "(fabricated entities do not apply to real-IP experiments)."
+        )
     
     # Split
     train_flows, val_flows, test_flows = split_dataset(
@@ -139,14 +146,16 @@ def run_streaming_sidecar_demo(config: Any, limit: Optional[int] = None) -> None
         train_ratio=config.get("train_ratio", 0.70),
         val_ratio=config.get("val_ratio", 0.15),
         test_ratio=config.get("test_ratio", 0.15),
-        seed=config.seed
+        seed=config.seed,
+        split_mode=split_mode,
     )
     
     # Audit Leakage
     audit_pipeline_leakage(
         train_flows, val_flows, test_flows,
         categorical_cols=config.categorical_columns,
-        numerical_cols=config.numerical_columns
+        numerical_cols=config.numerical_columns,
+        split_mode=split_mode,
     )
     
     # Fit RecordEncoder and Item Memory on Train ONLY

@@ -39,7 +39,7 @@ Network flow telemetry analysis operates under strict performance limits. Flow a
 
 HDC-LNN addresses these constraints through three connected components:
 1. **Hyperdimensional Computing (HDC)**: Maps categorical protocol fields and continuous metrics into fixed-width 10,000-dimensional bipolar vectors using deterministic level codebooks and associative item memory in constant time.
-2. **Liquid Neural Networks (LNN / CfC)**: Uses closed-form continuous-time differential equations with adaptive time constants to process irregular flow intervals.
+2. **Liquid Neural Networks (LNN / CfC)**: Uses a closed-form continuous-time cell with adaptive time constants and per-flow time deltas. Whether those deltas come from recorded timestamps or a synthetic fallback depends on the dataset configuration.
 3. **Reference Manifold and Linear Fusion**: Projects hidden states into a reference manifold stabilized by Ledoit-Wolf shrinkage, scoring anomalies using Mahalanobis distance.
 
 All evaluated models stay below 3.5 million parameters, well within the 1-billion-parameter constraint for edge network devices.
@@ -49,10 +49,15 @@ All evaluated models stay below 3.5 million parameters, well within the 1-billio
 ## Key Features
 
 - **Seven-Model Benchmark**: Evaluates HDC-LNN alongside Mamba-2 (Pure PyTorch SSM), 1D-CNN, LSTM-Autoencoder, Recurrent LSTM, FT-Transformer, and SAINT.
-- **Strict Data Isolation**: Enforces entity-disjoint splits between training, validation, and testing. Codebooks fit only on benign training flows.
+- **Configurable Data Splits**: Entity-disjoint splitting remains the default. Real-timestamp temporal splitting is implemented and validated only for `configs/dataset_unsw_nb15_raw49.yaml`.
+- **Raw49 Temporal Evaluation**: Uses the recorded `stime` and `srcip` fields to sort each entity's flows and allocate earlier 70% / next 15% / latest 15% to train, validation, and test.
 - **Low Streaming Latency**: Averages 59.2 microseconds per flow (approximately 16,889 flows per second) during single-flow CPU inference.
 - **Web Dashboard**: Provides a browser interface built with FastAPI and WebSockets for monitoring score drift, testing synthetic attacks, and logging alerts.
 - **Packaged Datasets**: Includes 41 network flow CSV datasets covering UNSW-NB15, KDD Cup 99, NSL-KDD, ToN-IoT, and IoT-23.
+
+**Timestamp scope and split-mode findings:** `unsw_nb15`, `kdd`, `ton_iot`, `iot23`, and `unsw_botnet` continue to use the default entity split; temporal splitting has not been validated for them. The `unsw_nb15` and `kdd` schemas do not declare loader-recognized event timestamps; `ton_iot`/`iot23` declare `ts` and `unsw_botnet` declares `stime`, but these are not yet verified end-to-end for temporal evaluation. On the 29,161-row raw49 sample across five seeds, temporal mode had F1 **0.3905 ± 0.0473** and AUROC **0.7309 ± 0.0598**; stratified entity mode had F1 **0.5290 ± 0.1694** and AUROC **0.7146 ± 0.1261**. Temporal mode was more consistent, but did not show a statistically reliable F1 or AUROC advantage; the earlier single-seed comparison favoring temporal mode was not representative.
+
+The raw49 corpus has 43 real entities, only 4 of which contain attacks. Stratified entity mode allocates 2/1/1 attack-bearing entities to train/validation/test, leaving only one attack-bearing entity in each held-out split; which entity is selected makes single-run results highly seed-dependent. Further hyperparameter tuning cannot fix this limitation: a statistically meaningful split-mode comparison requires a dataset with more attack-bearing entities. The current raw49 default in `configs/dataset_unsw_nb15_raw49.yaml` is 15 epochs, learning rate 0.0005, sequence length 16, and `f1_max` calibration. It was adopted because it improved F1 from 0.384 to 0.443 on the seed-42 temporal sample versus the original 3-epoch baseline, independent of any claim that temporal mode outperforms entity mode.
 
 ---
 
@@ -72,7 +77,7 @@ All evaluated models stay below 3.5 million parameters, well within the 1-billio
 
 ## Project Workflow
 
-1. **Data Ingestion**: The loader partitions network flows into entity-disjoint subsets.
+1. **Data Ingestion**: The loader partitions flows by entity by default; the raw49 temporal configuration instead partitions each entity's chronologically sorted real-timestamp flows.
 2. **HDC Vectorization**: Categorical fields and numerical metrics are bound into 10,000-dimensional hypervectors.
 3. **Continuous-Time Propagation**: Sequences pass through the CfC cell alongside inter-arrival times.
 4. **Validation Calibration**: Normal validation flows fit the Ledoit-Wolf covariance manifold and set the decision threshold by maximizing the validation F1 score.
@@ -202,7 +207,7 @@ cp .env.example .env
 ## Datasets
 
 Primary benchmark datasets are included directly in the `datasets/` directory:
-- UNSW-NB15: `UNSW_NB15_testing-set.csv` (15 MB, primary 30,000-flow benchmark).
+- UNSW-NB15: `UNSW_NB15_testing-set.csv` (15 MB, primary 30,000-flow benchmark); raw49 temporal experiments use the merged raw files described in [`datasets/SOURCES.md`](datasets/SOURCES.md).
 - KDD and NSL-KDD: `kdd_test.csv` (3.1 MB, primary KDD evaluation dataset).
 - ToN-IoT: `ton-iot.csv` (IoT network telemetry dataset).
 
@@ -295,9 +300,9 @@ This writes summary statistics to `DATASET_EVALUATION_SUMMARY.md`.
 
 Run the test suite:
 ```bash
-pytest
+python -m pytest -q
 ```
-All 20 tests pass in approximately 2 seconds, checking encoder parity, manifold fitting, temporal splitters, SIMD fallback, and threat injectors.
+At the Wave 4 documentation update, all 43 tests passed; the suite covers encoder parity, manifold fitting, temporal splitting, SIMD fallback, and threat injectors.
 
 ---
 
@@ -307,7 +312,7 @@ To verify the setup:
 1. Clone the repository and enter the directory.
 2. Create and activate a virtual environment.
 3. Install dependencies with `pip install -e ".[dev]"`.
-4. Run `pytest` to confirm all 20 tests pass.
+4. Run `python -m pytest -q` to verify the current test suite.
 5. Run `python run_all_baselines.py --quick` to test the benchmark suite across all seven models.
 6. Run `python evaluate_encoder_separability.py --limit 1000` to verify hyperspace metric calculation.
 

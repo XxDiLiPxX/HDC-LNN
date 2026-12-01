@@ -38,6 +38,17 @@ def main():
         help="Optional limit on raw dataset records loaded (useful for fast testing)."
     )
     parser.add_argument(
+        "--stride",
+        type=int,
+        default=1,
+        help="Load every Nth raw dataset row across the full source file."
+    )
+    parser.add_argument(
+        "--no-threat-injection",
+        action="store_true",
+        help="Disable synthetic threat injection for comparisons on identical source rows."
+    )
+    parser.add_argument(
         "--config-base", 
         default="configs/base.yaml",
         help="Path to global base config YAML."
@@ -59,6 +70,8 @@ def main():
     )
     
     args = parser.parse_args()
+    if args.stride < 1:
+        parser.error("--stride must be greater than zero")
     
     # 1. Setup logging
     setup_logging(level=logging.INFO)
@@ -91,10 +104,11 @@ def main():
                     config=config,
                     run_id=run_id,
                     baseline_name=baseline,
-                    inject_attacks=True,
+                    inject_attacks=not args.no_threat_injection,
                     limit=args.limit,
                     output_dir=runs_dir,
-                    source_file=args.source_file
+                    source_file=args.source_file,
+                    stride=args.stride,
                 )
                 # Plot ROC curve for this baseline
                 save_roc_plot(runs_dir / run_id)
@@ -114,10 +128,11 @@ def main():
                 config=config,
                 run_id=run_id,
                 baseline_name=args.baseline,
-                inject_attacks=True,
+                inject_attacks=not args.no_threat_injection,
                 limit=args.limit,
                 output_dir=runs_dir,
-                source_file=args.source_file
+                source_file=args.source_file,
+                stride=args.stride,
             )
             save_roc_plot(runs_dir / run_id)
             save_diagnostic_plots(runs_dir / run_id)

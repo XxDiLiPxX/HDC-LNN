@@ -12,8 +12,16 @@ This folder holds the network telemetry benchmark datasets used for training and
 - **Key Files**:
   - `UNSW_NB15_training-set.csv` (175,341 flows)
   - `UNSW_NB15_testing-set.csv` (82,332 flows; primary benchmark evaluating 30,000 contiguous sequence flows)
-  - `UNSW-NB15_1.csv` through `UNSW-NB15_4.csv` (raw CSV flow dumps)
+  - `UNSW-NB15_1.csv` through `UNSW-NB15_4.csv` (raw CSV flow dumps; raw49 is currently the only dataset verified end-to-end with real `stime`/`srcip` reaching the loader for temporal experiments)
 - **Target Config**: `configs/dataset_unsw_nb15.yaml` and `configs/dataset_unsw_nb15_raw49.yaml`
+
+#### Raw49 merge and temporal-experiment samples
+
+- [`scripts/merge_unsw_nb15_raw49.py`](../scripts/merge_unsw_nb15_raw49.py) merges all four raw files and sorts the 2,540,047 rows globally by recorded `stime`, producing 43 source entities (41 with at least 17 flows).
+- [`scripts/sample_unsw_nb15_per_entity.py`](../scripts/sample_unsw_nb15_per_entity.py) creates a timeline-spread sample. The Wave 4 comparison used `--cap-per-entity 1000`, yielding 29,161 rows from all 43 entities across the full recorded time range.
+- The full merged corpus did not complete training on the available machine: the run loaded and encoded the splits, then stopped during/after entering training before metrics were written. The 1,000-per-entity sample is the current comparison dataset, not a full-corpus result.
+- **Known limitation:** only 4 raw49 entities contain attack flows. The single-seed temporal vs. stratified-entity results are suggestive, not statistically conclusive, until repeated across seeds or evaluated on a dataset with more entities.
+- Other dataset configurations continue to use the default entity split and do not have validated temporal-mode results. Some declare timestamp-like fields (`ts` in ToN-IoT/IoT-23 and `stime` in UNSW Botnet), but their suitability for temporal evaluation has not been verified end-to-end.
 
 ### B. NSL-KDD & KDD Cup 99
 - **Primary Source**: University of New Brunswick (UNB) Canadian Institute for Cybersecurity.

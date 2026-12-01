@@ -12,6 +12,7 @@ class CanonicalFlow:
     numerical_fields: Dict[str, float]   # Bytes, duration, packet count[cite: 2]
     label: int              # 0 for Normal, 1 for Attack[cite: 2]
     split: str              # 'train', 'val', or 'test'[cite: 2]
+    time_source: str = "synthetic"  # 'real' if timestamp came from a dataset column, else 'synthetic'
 
 @dataclass
 class EncodedHypervector:

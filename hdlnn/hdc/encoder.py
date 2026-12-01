@@ -103,13 +103,30 @@ class RecordEncoder(IEncoder):
             for i in range(num_flows)
         ]
 
-    def encode_tensor(self, flows: List[CanonicalFlow]) -> torch.Tensor:
-        """Vectorized direct encoding of a batch of CanonicalFlow events returning a single dense Tensor."""
+    def encode_tensor(self, flows: List[CanonicalFlow], chunk_size: int = 100000) -> torch.Tensor:
+        """Vectorized direct encoding of a batch of CanonicalFlow events returning a single dense Tensor.
+
+        Flows are processed in chunks of ``chunk_size`` so the float32 intermediate
+        never holds more than ``chunk_size * D * 4`` bytes at once, preventing OOM
+        on very large corpora (e.g. millions of flows). The final result is a
+        concatenated int8 tensor of shape ``(num_flows, D)``.
+        """
         num_flows = len(flows)
         if num_flows == 0:
             return torch.zeros((0, self.D), dtype=torch.float32)
 
-        import numpy as np
+        if num_flows <= chunk_size:
+            return self._encode_tensor_chunk(flows)
+
+        chunks = []
+        for start in range(0, num_flows, chunk_size):
+            chunk = flows[start : start + chunk_size]
+            chunks.append(self._encode_tensor_chunk(chunk))
+        return torch.cat(chunks, dim=0)
+
+    def _encode_tensor_chunk(self, flows: List[CanonicalFlow]) -> torch.Tensor:
+        """Encode a single in-memory chunk into an int8 tensor of shape (n, D)."""
+        num_flows = len(flows)
         summed = torch.zeros((num_flows, self.D), dtype=torch.float32)
         use_log = getattr(self.codebooks, "use_log_transform", False)
 
@@ -121,10 +138,18 @@ class RecordEncoder(IEncoder):
 
         num_cols = self.numerical_columns
         if num_cols:
-            mins = np.array([self.codebooks.min_max.get(col, (0.0, 1.0))[0] for col in num_cols], dtype=np.float32)
-            maxs = np.array([self.codebooks.min_max.get(col, (0.0, 1.0))[1] for col in num_cols], dtype=np.float32)
+            import numpy as np
+
+            mins = np.array(
+                [self.codebooks.min_max.get(col, (0.0, 1.0))[0] for col in num_cols],
+                dtype=np.float32,
+            )
+            maxs = np.array(
+                [self.codebooks.min_max.get(col, (0.0, 1.0))[1] for col in num_cols],
+                dtype=np.float32,
+            )
             diffs = maxs - mins
-            is_zero_diff = (diffs == 0)
+            is_zero_diff = diffs == 0
             diffs[is_zero_diff] = 1.0
 
             num_matrix = np.empty((num_flows, len(num_cols)), dtype=np.float32)
